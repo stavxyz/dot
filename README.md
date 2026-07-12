@@ -22,6 +22,9 @@ A lightweight, zero-dependency dotfiles symlink manager for Unix systems. Single
 
 ### From PyPI (recommended)
 
+Not yet published. `dot` will be published to PyPI with the 2.0 release; once
+that lands, install will be:
+
 ```bash
 pip install dot
 ```
@@ -29,7 +32,7 @@ pip install dot
 ### Direct download (curl and run)
 
 ```bash
-curl -O https://raw.githubusercontent.com/stavxyz/dotfiles/main/dot.py
+curl -O https://raw.githubusercontent.com/stavxyz/dot/main/dot.py
 chmod +x dot.py
 ./dot.py --help
 ```
@@ -37,9 +40,9 @@ chmod +x dot.py
 ### From source
 
 ```bash
-git clone https://github.com/stavxyz/dotfiles.git
-cd dotfiles
-pip install -e .
+git clone https://github.com/stavxyz/dot.git
+cd dot
+python3 dot.py --help
 ```
 
 ## Quick Start
