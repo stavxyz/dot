@@ -92,7 +92,7 @@ def confirm(prompt, default=False):
             choice = input(prompt_str).lower()
             if choice in valid_yes:
                 return True
-            elif choice in {"n", "no", ""} if not default else {"n", "no"}:
+            elif choice in ({"n", "no", ""} if not default else {"n", "no"}):
                 return False
             else:
                 print("Please respond with 'yes' or 'no'")

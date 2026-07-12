@@ -224,6 +224,18 @@ class TestLoadConfig:
             dot.load_config(str(config_file))
 
 
+class TestConfirm:
+    def test_default_true_reprompts_on_garbage(self, monkeypatch, capsys):
+        answers = iter(["x", "y"])
+        monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+        assert dot.confirm("go?", default=True) is True
+        assert "Please respond" in capsys.readouterr().out
+
+    def test_default_true_empty_means_yes(self, monkeypatch):
+        monkeypatch.setattr("builtins.input", lambda prompt="": "")
+        assert dot.confirm("go?", default=True) is True
+
+
 # Note: Full integration tests for link/unlink commands with argparse CLI
 # are possible but require more setup. The core logic tests above provide
 # good coverage of the key helper functions in dot.py.
