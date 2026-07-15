@@ -1,25 +1,27 @@
-#!/usr/bin/env python
-"""dot - Dotfiles symlink manager
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.10"
+# ///
+"""dot — a zero-dependency dotfiles symlink manager. Links, done well.
 
-Zero dependencies, Python 2.7+ and 3.x compatible.
+Reads a manifest (dotfiles.json) mapping link targets to sources, computes a
+plan, and executes it. `dot status` shows drift; `--dry-run` previews any
+mutation; nothing outside the manifest is ever touched.
 """
+from __future__ import annotations
 
-from __future__ import print_function
+__version__ = "2.0.0"
 
 import argparse
 import collections
+import dataclasses
+import enum
 import errno
 import functools
 import glob
 import json
 import os
 import sys
-
-# Python 2/3 compatibility
-try:
-    input = raw_input  # type: ignore[name-defined]  # Python 2
-except NameError:
-    pass  # Python 3
 
 # Optional YAML config support. PyYAML must never be a hard requirement:
 # dot.py is zero-dependency and JSON always works.
@@ -28,11 +30,67 @@ try:
 except ImportError:
     yaml = None  # type: ignore[assignment]
 
-VERSION = "1.1.0"
-__version__ = "1.1.0"
-# VERSION is legacy; __version__ is canonical from 2.0
 DEFAULT_CONFIG = "dotfiles.json"
 DEBUG = False
+
+EXIT_OK = 0
+EXIT_PROBLEMS = 1
+EXIT_USAGE = 2
+
+_RED, _YELLOW, _GREEN, _RESET = "\x1b[91m", "\x1b[93m", "\x1b[92m", "\x1b[0m"
+
+
+class DotError(Exception):
+    """Usage or configuration error: report and exit EXIT_USAGE."""
+
+
+def _paint(text: str, color: str, stream: object) -> str:
+    use = getattr(stream, "isatty", lambda: False)() and os.environ.get("NO_COLOR") is None
+    return f"{color}{text}{_RESET}" if use else text
+
+
+def emit(msg: str) -> None:
+    print(msg, file=sys.stdout)
+
+
+def good(msg: str) -> None:
+    print(_paint(msg, _GREEN, sys.stdout), file=sys.stdout)
+
+
+def warn(msg: str) -> None:
+    print(_paint(msg, _YELLOW, sys.stderr), file=sys.stderr)
+
+
+def err(msg: str) -> None:
+    print(_paint(msg, _RED, sys.stderr), file=sys.stderr)
+
+
+class Kind(enum.Enum):
+    CREATE = "create"
+    OK = "ok"
+    REPOINT = "repoint"
+    CONFLICT = "conflict"
+    BROKEN = "broken"
+    MISSING_SOURCE = "missing-source"
+    ADOPTABLE = "adoptable"
+    REMOVE = "remove"
+    KEEP_FOREIGN = "keep-foreign"
+
+
+@dataclasses.dataclass(frozen=True)
+class Action:
+    kind: Kind
+    target: str
+    source: str | None
+    detail: str = ""
+
+
+# Legacy shims — the 1.1.0 machinery still calls these; all of it
+# (and these shims) is removed in one stroke by the CLI rewrite task.
+VERSION = __version__
+print_info = emit
+print_success = good
+print_warning = warn
 
 
 # ANSI color codes
@@ -369,7 +427,7 @@ def _mkdir_p(path):
 def main():
     """Main entry point for dot CLI."""
     parser = argparse.ArgumentParser(prog="dot", description="Dotfiles symlink manager")
-    parser.add_argument("--version", action="version", version="dot {}".format(VERSION))
+    parser.add_argument("--version", action="version", version="dot {}".format(__version__))
     parser.add_argument(
         "--config",
         "-c",

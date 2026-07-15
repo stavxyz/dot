@@ -3,6 +3,7 @@
 Tests for dot.py - Verifies behavior of zero-dependency refactored version.
 """
 
+import dataclasses
 import json
 import os
 import subprocess
@@ -433,3 +434,36 @@ class TestGlobTargetDir:
         assert "not a directory" in (result.stdout + result.stderr)
         # Should NOT have a Python traceback
         assert "Traceback" not in result.stderr
+
+
+class TestOutput:
+    def test_warn_and_err_go_to_stderr(self, capsys):
+        dot.warn("careful")
+        dot.err("bad")
+        out, errout = capsys.readouterr()
+        assert out == ""
+        assert "careful" in errout and "bad" in errout
+
+    def test_emit_goes_to_stdout(self, capsys):
+        dot.emit("hello")
+        out, errout = capsys.readouterr()
+        assert "hello" in out and errout == ""
+
+    def test_no_color_env_strips_ansi(self, capsys, monkeypatch):
+        monkeypatch.setenv("NO_COLOR", "1")
+        dot.warn("plain")
+        assert "\x1b[" not in capsys.readouterr().err
+
+
+class TestAction:
+    def test_action_is_frozen(self):
+        a = dot.Action(dot.Kind.CREATE, target="/t", source="/s")
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            a.kind = dot.Kind.OK  # type: ignore[misc]
+
+    def test_all_kinds_exist(self):
+        names = {k.name for k in dot.Kind}
+        assert names == {
+            "CREATE", "OK", "REPOINT", "CONFLICT", "BROKEN",
+            "MISSING_SOURCE", "ADOPTABLE", "REMOVE", "KEEP_FOREIGN",
+        }
