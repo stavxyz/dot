@@ -29,6 +29,8 @@ except ImportError:
     yaml = None  # type: ignore[assignment]
 
 VERSION = "1.1.0"
+__version__ = "1.1.0"
+# VERSION is legacy; __version__ is canonical from 2.0
 DEFAULT_CONFIG = "dotfiles.json"
 DEBUG = False
 

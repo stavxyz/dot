@@ -1,0 +1,33 @@
+name: CI
+on:
+  push: { branches: [main, dot-2.0] }
+  pull_request:
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.10", "3.11", "3.12", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ matrix.python }}" }
+      - run: pip install -e .[yaml] pytest
+      - run: pytest -q
+  windows-rejects-gracefully:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - shell: bash
+        run: |
+          pip install -e .
+          set +e
+          dot status; code=$?
+          set -e
+          # Task 8 tightens this job to require exactly 2 + the
+          # unsupported-platform message; until then accept any nonzero.
+          [ "$code" -ne 0 ]
