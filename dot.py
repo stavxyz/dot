@@ -121,25 +121,6 @@ def print_error(msg, abort=True):
         sys.exit(1)
 
 
-def print_success(msg):
-    """Print success message."""
-    if _use_color():
-        print("{}{}{}{}".format(Colors.GREEN, Colors.BOLD, msg, Colors.RESET))
-    else:
-        print(msg)
-
-
-def print_warning(msg):
-    """Print warning message."""
-    if _use_color():
-        print("{}{}{}".format(Colors.YELLOW, msg, Colors.RESET))
-    else:
-        print("WARNING: {}".format(msg))
-
-
-def print_info(msg):
-    """Print info message."""
-    print(msg)
 
 
 def confirm(prompt, default=False):
