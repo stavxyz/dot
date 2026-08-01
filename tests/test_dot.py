@@ -825,3 +825,35 @@ class TestConfirm2:
         assert dot.confirm2("do it?") is True
         monkeypatch.setattr("builtins.input", lambda prompt="": "n")
         assert dot.confirm2("do it?") is False
+
+
+class TestStatus:
+    def _mani(self, tmp_path, links):
+        p = tmp_path / "dotfiles.json"; p.write_text(json.dumps({"links": links}))
+        return dot.load_manifest(str(p), str(tmp_path))
+
+    def test_clean_status_exits_zero(self, tmp_path, capsys):
+        src = tmp_path / "s"; src.write_text("x")
+        t = tmp_path / "t"; t.symlink_to(src)
+        m = self._mani(tmp_path, {str(t): "s"})
+        assert dot.cmd_status(m) == dot.EXIT_OK
+        assert "ok" in capsys.readouterr().out
+
+    def test_drift_exits_one_and_names_it(self, tmp_path, capsys):
+        src = tmp_path / "s"; src.write_text("x")
+        m = self._mani(tmp_path, {str(tmp_path / "missing"): "s"})
+        assert dot.cmd_status(m) == dot.EXIT_PROBLEMS
+        assert "create" in capsys.readouterr().out
+
+    def test_status_is_read_only(self, tmp_path):
+        src = tmp_path / "s"; src.write_text("x")
+        m = self._mani(tmp_path, {str(tmp_path / "t"): "s"})
+        dot.cmd_status(m)
+        assert not os.path.lexists(tmp_path / "t")
+
+
+class TestPlatformGuard:
+    def test_non_posix_rejected(self, monkeypatch):
+        monkeypatch.setattr(dot.os, "name", "nt")
+        with pytest.raises(dot.DotError, match="Windows"):
+            dot.ensure_supported_platform()

@@ -28,6 +28,5 @@ jobs:
           set +e
           dot status; code=$?
           set -e
-          # Task 8 tightens this job to require exactly 2 + the
-          # unsupported-platform message; until then accept any nonzero.
-          [ "$code" -ne 0 ]
+          [ "$code" -eq 2 ]
+          dot status 2>&1 | grep -qi "does not support Windows"

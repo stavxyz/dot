@@ -568,6 +568,58 @@ def execute(actions: list[Action], *, force: bool, dry_run: bool, assume_yes: bo
     return result
 
 
+def render(actions: list[Action], *, dry_run: bool = False) -> None:
+    """Print one line per action, in plan order.
+
+    Format: `f"{action.kind.value:>15}  {action.target}"`, with ` -> {source}`
+    appended for CREATE/REPOINT/REMOVE and ` ({detail})` appended whenever
+    `detail` is set. Each line gets a `DRY-RUN ` prefix when `dry_run` is
+    True. Pure output — never touches the filesystem.
+    """
+    for action in actions:
+        line = f"{action.kind.value:>15}  {action.target}"
+        if action.kind in (Kind.CREATE, Kind.REPOINT, Kind.REMOVE):
+            line += f" -> {action.source}"
+        if action.detail:
+            line += f" ({action.detail})"
+        if dry_run:
+            line = f"DRY-RUN {line}"
+        emit(line)
+
+
+def summarize(result: Result) -> None:
+    """Print the one-line outcome tally for a `Result`."""
+    emit(f"{result.acted} changed, {result.skipped} ok, {result.problems} problem(s)")
+
+
+def cmd_status(manifest: Manifest) -> int:
+    """Show link-direction drift without changing anything on disk.
+
+    Plans exactly as `dot link` would (`resolve_pairs` + `plan_link`),
+    renders every action, and returns `EXIT_OK` only if every action is
+    already `Kind.OK`; otherwise `EXIT_PROBLEMS`. Never calls `execute`,
+    so it can never mutate the filesystem.
+    """
+    pairs, problems = resolve_pairs(manifest)
+    actions = plan_link(pairs, problems)
+    render(actions)
+    return EXIT_OK if all(action.kind is Kind.OK for action in actions) else EXIT_PROBLEMS
+
+
+def ensure_supported_platform() -> None:
+    """Raise DotError on any non-POSIX platform (i.e. Windows).
+
+    dot relies on `os.symlink`/`os.readlink` semantics that Windows does not
+    provide without elevated privileges or developer mode; called first in
+    `main()` so the failure is an immediate, clear DotError rather than a
+    confusing OSError deep inside a planner.
+    """
+    if os.name != "posix":
+        raise DotError(
+            "dot does not support Windows; run under WSL or a POSIX-compatible shell."
+        )
+
+
 # Legacy shims — the 1.1.0 machinery still calls these; all of it
 # (and these shims) is removed in one stroke by the CLI rewrite task.
 VERSION = __version__
