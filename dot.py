@@ -23,6 +23,8 @@ import json
 import os
 import pathlib
 import re
+import secrets
+import shutil
 import sys
 
 # Optional YAML config support. PyYAML must never be a hard requirement:
@@ -407,6 +409,163 @@ def plan_unlink(pairs: list[tuple[str, str]], base_dir: str) -> list[Action]:
 
     actions.sort(key=lambda a: a.target)
     return actions
+
+
+@dataclasses.dataclass
+class Result:
+    """Outcome tally from `execute`.
+
+    `acted` counts real mutations; `skipped` counts actions correctly left
+    alone (OK, KEEP_FOREIGN, and declined confirmations); `problems` counts
+    actions that need `--force` or manual attention.
+    """
+
+    acted: int = 0
+    skipped: int = 0
+    problems: int = 0
+
+
+def confirm2(prompt: str) -> bool:
+    """Ask the user to confirm a single mutating action (2.0 primitive).
+
+    Distinct from the legacy `confirm(prompt, default=False)` above (still
+    used by 1.x `cmd_link`/`cmd_unlink`): the two signatures and behaviors
+    are incompatible, so this one is not named `confirm` to avoid shadowing
+    it — see TestConfirm (legacy) vs. TestConfirm2 (this one) in the test
+    suite. Raises DotError if stdin is not a TTY. Reads one line and returns
+    True only for a literal `y`/`yes` (case-insensitive); anything else,
+    including empty input, is a decline. KeyboardInterrupt propagates to the
+    caller (main() maps it to exit code 130).
+    """
+    if not sys.stdin.isatty():
+        raise DotError("refusing to prompt without a terminal; pass --yes")
+    answer = input(f"{prompt} [y/N] ")
+    return answer.strip().lower() in ("y", "yes")
+
+
+def _describe(action: Action) -> str:
+    if action.kind is Kind.CREATE:
+        return f"create {action.target} -> {action.source}"
+    if action.kind in (Kind.REPOINT, Kind.BROKEN):
+        return f"repoint {action.target} -> {action.source}"
+    if action.kind is Kind.CONFLICT:
+        return f"replace {action.target} -> {action.source} (backing up old to .dot.bak)"
+    return f"remove {action.target}"
+
+
+def _mutate(action: Action) -> None:
+    """Perform the single filesystem mutation for an actionable Action.
+
+    Callers guarantee `action.kind` is one of CREATE/REPOINT/BROKEN/CONFLICT/
+    REMOVE, and that `action.source` is not None for every kind but REMOVE
+    (the planners never produce those kinds without a source).
+    """
+    target = action.target
+    if action.kind is Kind.REMOVE:
+        os.unlink(target)
+        return
+
+    assert action.source is not None, f"{action.kind} action missing a source"
+    source = action.source
+
+    if action.kind is Kind.CREATE:
+        parent = os.path.dirname(target)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        os.symlink(source, target)
+    elif action.kind in (Kind.REPOINT, Kind.BROKEN):
+        # Atomic repoint: build the new link under a unique temp name in the
+        # same directory, then rename over the target. A predictable temp
+        # name (the old 1.x `<target>.dot-relink-tmp` scheme) risked
+        # clobbering an unrelated file of that name; this can't collide.
+        tmp = target + f".dot-{os.getpid()}-{secrets.token_hex(4)}"
+        try:
+            os.symlink(source, tmp)
+            os.rename(tmp, target)
+        except OSError:
+            if os.path.lexists(tmp):
+                os.unlink(tmp)
+            raise
+    else:  # Kind.CONFLICT
+        shutil.move(target, f"{target}.dot.bak")
+        os.symlink(source, target)
+
+
+def execute(actions: list[Action], *, force: bool, dry_run: bool, assume_yes: bool) -> Result:
+    """Execute a plan (link or unlink direction) against the filesystem.
+
+    Collect-and-continue: every action is attempted independently and a
+    single OSError never aborts the run (caught, reported via `err`, and
+    counted as a problem — never a traceback). Per-kind behavior:
+
+    - OK: nothing to do, counted as skipped.
+    - KEEP_FOREIGN: correctly refusing to touch a foreign link, warned and
+      counted as skipped, not a problem (see the exit-code design note on
+      `plan_unlink`/Task 12's README table).
+    - MISSING_SOURCE / ADOPTABLE: warned and counted as a problem; never
+      acted on here (adoption is `dot adopt`'s job).
+    - CREATE: parent directories are created, then the symlink.
+    - REPOINT / BROKEN: only with `force`, else warned as a problem.
+    - CONFLICT: only with `force`, else warned as a problem. The existing
+      target is backed up to `target + ".dot.bak"` and then replaced with
+      the symlink. If that backup path already exists, nothing is touched
+      and it is warned as a problem (never silently overwritten).
+    - REMOVE: `os.unlink`.
+
+    When `dry_run` is True, nothing above is ever mutated: each would-be
+    mutation is rendered as a preview line (`DRY-RUN ...`) via `emit`
+    instead, and does not count toward `acted`. Otherwise, unless
+    `assume_yes`, each mutating action is confirmed via `confirm2` first; a
+    decline counts as skipped, not a problem.
+    """
+    result = Result()
+
+    for action in actions:
+        kind, target = action.kind, action.target
+
+        if kind is Kind.OK:
+            result.skipped += 1
+            continue
+        if kind is Kind.KEEP_FOREIGN:
+            warn(f"{target}: keeping foreign link ({action.detail})")
+            result.skipped += 1
+            continue
+        if kind in (Kind.MISSING_SOURCE, Kind.ADOPTABLE):
+            warn(f"{target}: {action.detail or kind.value}")
+            result.problems += 1
+            continue
+        if kind in (Kind.REPOINT, Kind.BROKEN) and not force:
+            warn(f"{target}: {action.detail} (use --force to repoint)")
+            result.problems += 1
+            continue
+        if kind is Kind.CONFLICT and not force:
+            warn(f"{target}: conflicts with an existing file (use --force to back up)")
+            result.problems += 1
+            continue
+        if kind is Kind.CONFLICT and os.path.lexists(f"{target}.dot.bak"):
+            warn(f"{target}: backup {target}.dot.bak already exists, not touching")
+            result.problems += 1
+            continue
+
+        description = _describe(action)
+        if dry_run:
+            emit(f"DRY-RUN {description}")
+            continue
+        if not assume_yes and not confirm2(f"{description}?"):
+            result.skipped += 1
+            continue
+
+        try:
+            _mutate(action)
+        except OSError as exc:
+            err(f"{target}: {exc.strerror or exc}")
+            result.problems += 1
+            continue
+
+        good(description)
+        result.acted += 1
+
+    return result
 
 
 # Legacy shims — the 1.1.0 machinery still calls these; all of it

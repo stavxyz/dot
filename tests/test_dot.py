@@ -708,3 +708,120 @@ class TestPlanUnlink:
         unlink_kinds = {a.kind for a in dot.plan_unlink(pairs, str(tmp_path))}
         assert link_kinds <= set(dot.Kind) and unlink_kinds <= set(dot.Kind)
         assert unlink_kinds <= {dot.Kind.OK, dot.Kind.REMOVE, dot.Kind.KEEP_FOREIGN}
+
+
+def _run(actions, **kw):
+    kw.setdefault("force", False); kw.setdefault("dry_run", False); kw.setdefault("assume_yes", True)
+    return dot.execute(actions, **kw)
+
+
+class TestExecute:
+    def test_create_makes_parents_and_link(self, tmp_path):
+        src = tmp_path / "s"; src.write_text("x")
+        t = tmp_path / "deep" / "t"
+        r = _run([dot.Action(dot.Kind.CREATE, str(t), str(src))])
+        assert r.acted == 1 and os.readlink(t) == str(src)
+
+    def test_repoint_requires_force(self, tmp_path):
+        src = tmp_path / "s"; src.write_text("x")
+        other = tmp_path / "o"; other.write_text("y")
+        t = tmp_path / "t"; t.symlink_to(other)
+        a = dot.Action(dot.Kind.REPOINT, str(t), str(src))
+        r = _run([a])
+        assert r.problems == 1 and os.readlink(t) == str(other)
+        r = _run([a], force=True)
+        assert r.acted == 1 and os.readlink(t) == str(src)
+
+    def test_repoint_never_leaves_target_missing_nor_eats_files(self, tmp_path):
+        src = tmp_path / "s"; src.write_text("x")
+        other = tmp_path / "o"; other.write_text("y")
+        t = tmp_path / "t"; t.symlink_to(other)
+        # user file with the OLD 1.x predictable temp name must survive
+        decoy = tmp_path / "t.dot-relink-tmp"; decoy.write_text("precious")
+        _run([dot.Action(dot.Kind.REPOINT, str(t), str(src))], force=True)
+        assert decoy.read_text() == "precious" and os.readlink(t) == str(src)
+
+    def test_conflict_backs_up_with_force(self, tmp_path):
+        src = tmp_path / "s"; src.write_text("new")
+        t = tmp_path / "t"; t.write_text("old")
+        r = _run([dot.Action(dot.Kind.CONFLICT, str(t), str(src))], force=True)
+        assert r.acted == 1
+        assert (tmp_path / "t.dot.bak").read_text() == "old"
+        assert os.readlink(t) == str(src)
+
+    def test_conflict_never_overwrites_existing_backup(self, tmp_path):
+        src = tmp_path / "s"; src.write_text("new")
+        t = tmp_path / "t"; t.write_text("old")
+        bak = tmp_path / "t.dot.bak"; bak.write_text("older")
+        r = _run([dot.Action(dot.Kind.CONFLICT, str(t), str(src))], force=True)
+        assert r.problems == 1 and bak.read_text() == "older" and t.read_text() == "old"
+
+    def test_dry_run_mutates_nothing(self, tmp_path, capsys):
+        src = tmp_path / "s"; src.write_text("x")
+        t = tmp_path / "t"
+        r = _run([dot.Action(dot.Kind.CREATE, str(t), str(src))], dry_run=True)
+        assert not os.path.lexists(t) and r.acted == 0
+        assert "DRY-RUN" in capsys.readouterr().out
+
+    def test_oserror_becomes_clean_problem(self, tmp_path):
+        src = tmp_path / "s"; src.write_text("x")
+        ro = tmp_path / "ro"; ro.mkdir(); os.chmod(ro, 0o555)
+        try:
+            r = _run([dot.Action(dot.Kind.CREATE, str(ro / "t"), str(src))])
+            assert r.problems == 1  # no exception escaped
+        finally:
+            os.chmod(ro, 0o755)
+
+    def test_remove_and_keep_foreign(self, tmp_path):
+        src = tmp_path / "repo" / "s"
+        t = tmp_path / "t"; t.symlink_to(src)
+        r = _run([dot.Action(dot.Kind.REMOVE, str(t), str(src))])
+        assert r.acted == 1 and not os.path.lexists(t)
+        r = _run([dot.Action(dot.Kind.KEEP_FOREIGN, str(t), str(src), "points elsewhere")])
+        assert r.skipped == 1 and r.problems == 0
+
+    def test_keep_foreign_only_run_counts_as_skip(self, tmp_path):
+        src = tmp_path / "repo" / "s"
+        t = tmp_path / "t"; t.symlink_to(tmp_path / "elsewhere")
+        r = _run([dot.Action(dot.Kind.KEEP_FOREIGN, str(t), str(src), "foreign")])
+        assert r.problems == 0 and r.skipped == 1
+
+    def test_prompt_without_tty_is_usage_error(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(dot.sys.stdin, "isatty", lambda: False)
+        src = tmp_path / "s"; src.write_text("x")
+        with pytest.raises(dot.DotError, match="--yes"):
+            dot.execute([dot.Action(dot.Kind.CREATE, str(tmp_path / "t"), str(src))],
+                        force=False, dry_run=False, assume_yes=False)
+
+    def test_missing_source_and_adoptable_are_problems(self, tmp_path):
+        src = tmp_path / "gone"
+        r = _run([dot.Action(dot.Kind.MISSING_SOURCE, str(tmp_path / "t"), str(src))])
+        assert r.problems == 1 and r.acted == 0
+        r = _run([dot.Action(dot.Kind.ADOPTABLE, str(tmp_path / "t2"), str(src), "hint")])
+        assert r.problems == 1 and r.acted == 0
+
+    def test_decline_confirm_counts_as_skip(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(dot.sys.stdin, "isatty", lambda: True)
+        monkeypatch.setattr("builtins.input", lambda prompt="": "n")
+        src = tmp_path / "s"; src.write_text("x")
+        t = tmp_path / "t"
+        r = dot.execute([dot.Action(dot.Kind.CREATE, str(t), str(src))],
+                         force=False, dry_run=False, assume_yes=False)
+        assert r.skipped == 1 and r.acted == 0 and not os.path.lexists(t)
+
+
+class TestConfirm2:
+    """dot.py 2.0's TTY-guarded confirm() primitive.
+
+    Named `confirm2` to avoid clobbering the legacy `confirm(prompt,
+    default=False)` above (still used by cmd_link/cmd_unlink and covered by
+    TestConfirm): the 2.0 primitive has an incompatible signature and
+    behavior (raises without a TTY, no re-prompt loop, no EOF-swallowing).
+    """
+
+    def test_confirm_yes_and_no(self, monkeypatch):
+        monkeypatch.setattr(dot.sys.stdin, "isatty", lambda: True)
+        monkeypatch.setattr("builtins.input", lambda prompt="": "y")
+        assert dot.confirm2("do it?") is True
+        monkeypatch.setattr("builtins.input", lambda prompt="": "n")
+        assert dot.confirm2("do it?") is False
