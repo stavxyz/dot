@@ -596,3 +596,48 @@ class TestResolvePairs:
         m = self._mani(tmp_path, {str(tmp_path / "t"): "nope"})
         pairs, problems = dot.resolve_pairs(m)
         assert pairs == [] and problems[0].kind == dot.Kind.MISSING_SOURCE
+
+
+class TestPlanLink:
+    def test_absent_target_is_create(self, tmp_path):
+        src = tmp_path / "s"; src.write_text("x")
+        acts = dot.plan_link([(str(tmp_path / "t"), str(src))], [])
+        assert [a.kind for a in acts] == [dot.Kind.CREATE]
+
+    def test_correct_symlink_is_ok(self, tmp_path):
+        src = tmp_path / "s"; src.write_text("x")
+        t = tmp_path / "t"; t.symlink_to(src)
+        acts = dot.plan_link([(str(t), str(src))], [])
+        assert [a.kind for a in acts] == [dot.Kind.OK]
+
+    def test_wrong_symlink_is_repoint_with_old_dest_detail(self, tmp_path):
+        src = tmp_path / "s"; src.write_text("x")
+        other = tmp_path / "o"; other.write_text("y")
+        t = tmp_path / "t"; t.symlink_to(other)
+        (a,) = dot.plan_link([(str(t), str(src))], [])
+        assert a.kind == dot.Kind.REPOINT and str(other) in a.detail
+
+    def test_dangling_symlink_is_broken(self, tmp_path):
+        src = tmp_path / "s"; src.write_text("x")
+        t = tmp_path / "t"; t.symlink_to(tmp_path / "gone")
+        (a,) = dot.plan_link([(str(t), str(src))], [])
+        assert a.kind == dot.Kind.BROKEN
+
+    def test_regular_file_is_conflict(self, tmp_path):
+        src = tmp_path / "s"; src.write_text("x")
+        t = tmp_path / "t"; t.write_text("mine")
+        (a,) = dot.plan_link([(str(t), str(src))], [])
+        assert a.kind == dot.Kind.CONFLICT
+
+    def test_real_file_with_missing_source_is_adoptable(self, tmp_path):
+        t = tmp_path / "t"; t.write_text("mine")
+        acts = dot.plan_link(
+            [], [dot.Action(dot.Kind.MISSING_SOURCE, str(t), str(tmp_path / "gone"))]
+        )
+        assert acts[0].kind == dot.Kind.ADOPTABLE and "adopt" in acts[0].detail
+
+    def test_plan_never_mutates(self, tmp_path):
+        src = tmp_path / "s"; src.write_text("x")
+        before = sorted(os.listdir(tmp_path))
+        dot.plan_link([(str(tmp_path / "t"), str(src))], [])
+        assert sorted(os.listdir(tmp_path)) == before

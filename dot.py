@@ -286,6 +286,64 @@ def resolve_pairs(manifest: Manifest) -> tuple[list[tuple[str, str]], list[Actio
     return pairs, problems
 
 
+def plan_link(pairs: list[tuple[str, str]], problems: list[Action]) -> list[Action]:
+    """Compute the forward plan for `dot link`: pure inspection, zero mutation.
+
+    For each (target, source) pair: an absent target is CREATE; a symlink
+    already pointing at source is OK; a symlink pointing elsewhere is
+    REPOINT (detail carries the old destination) if that destination still
+    exists, else BROKEN; a real file/dir at target is CONFLICT when source
+    exists, else ADOPTABLE (see `dot adopt`). Incoming `problems`
+    (MISSING_SOURCE from resolution) pass through unchanged, upgraded to
+    ADOPTABLE when a real (non-symlink) file already occupies the target;
+    deduped against `pairs` by target. Output is sorted by target. Never
+    touches the filesystem beyond lstat/readlink/lexists.
+    """
+    actions: list[Action] = []
+    seen_targets: set[str] = set()
+
+    for target, source in pairs:
+        seen_targets.add(target)
+        if not os.path.lexists(target):
+            actions.append(Action(Kind.CREATE, target, source))
+        elif os.path.islink(target):
+            old_dest = os.readlink(target)
+            if old_dest == source:
+                actions.append(Action(Kind.OK, target, source))
+            elif os.path.exists(target):
+                actions.append(Action(Kind.REPOINT, target, source, f"was -> {old_dest}"))
+            else:
+                actions.append(Action(Kind.BROKEN, target, source, f"was -> {old_dest}"))
+        elif os.path.lexists(source):
+            actions.append(Action(Kind.CONFLICT, target, source))
+        else:
+            actions.append(
+                Action(Kind.ADOPTABLE, target, source, "run `dot adopt` to absorb it")
+            )
+
+    for problem in problems:
+        if problem.target in seen_targets:
+            continue
+        if (
+            problem.kind is Kind.MISSING_SOURCE
+            and os.path.lexists(problem.target)
+            and not os.path.islink(problem.target)
+        ):
+            actions.append(
+                Action(
+                    Kind.ADOPTABLE,
+                    problem.target,
+                    problem.source,
+                    "real file already present; run `dot adopt` to absorb it",
+                )
+            )
+        else:
+            actions.append(problem)
+
+    actions.sort(key=lambda a: a.target)
+    return actions
+
+
 # Legacy shims — the 1.1.0 machinery still calls these; all of it
 # (and these shims) is removed in one stroke by the CLI rewrite task.
 VERSION = __version__
