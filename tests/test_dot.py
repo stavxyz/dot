@@ -431,6 +431,50 @@ class TestStatus:
         assert not os.path.lexists(tmp_path / "t")
 
 
+class TestAdopt:
+    def _mani(self, tmp_path):
+        repo = tmp_path / "repo"; repo.mkdir()
+        p = tmp_path / "dotfiles.json"
+        p.write_text(json.dumps({"dotfiles": str(repo), "links": {str(tmp_path / ".rc"): "rc"}}))
+        return dot.load_manifest(str(p), str(tmp_path))
+
+    def test_adopt_moves_and_links(self, tmp_path):
+        m = self._mani(tmp_path)
+        t = tmp_path / ".rc"; t.write_text("precious")
+        assert dot.cmd_adopt(m, str(t), dry_run=False, assume_yes=True) == dot.EXIT_OK
+        assert (tmp_path / "repo" / "rc").read_text() == "precious"
+        assert os.readlink(t) == str(tmp_path / "repo" / "rc")
+
+    def test_adopt_refuses_existing_source(self, tmp_path):
+        m = self._mani(tmp_path)
+        (tmp_path / "repo" / "rc").write_text("already")
+        t = tmp_path / ".rc"; t.write_text("precious")
+        with pytest.raises(dot.DotError, match="refusing"):
+            dot.cmd_adopt(m, str(t), dry_run=False, assume_yes=True)
+        assert t.read_text() == "precious"
+
+    def test_adopt_refuses_non_manifest_target(self, tmp_path):
+        m = self._mani(tmp_path)
+        t = tmp_path / ".other"; t.write_text("x")
+        with pytest.raises(dot.DotError, match="manifest"):
+            dot.cmd_adopt(m, str(t), dry_run=False, assume_yes=True)
+
+    def test_adopt_refuses_symlink_target(self, tmp_path):
+        m = self._mani(tmp_path)
+        real = tmp_path / "real"; real.write_text("x")
+        t = tmp_path / ".rc"; t.symlink_to(real)
+        with pytest.raises(dot.DotError):
+            dot.cmd_adopt(m, str(t), dry_run=False, assume_yes=True)
+
+    def test_adopt_dry_run_mutates_nothing(self, tmp_path, capsys):
+        m = self._mani(tmp_path)
+        t = tmp_path / ".rc"; t.write_text("precious")
+        dot.cmd_adopt(m, str(t), dry_run=True, assume_yes=True)
+        assert t.read_text() == "precious"
+        assert not (tmp_path / "repo" / "rc").exists()
+        assert "DRY-RUN" in capsys.readouterr().out
+
+
 class TestPlatformGuard:
     def test_non_posix_rejected(self, monkeypatch):
         monkeypatch.setattr(dot.os, "name", "nt")

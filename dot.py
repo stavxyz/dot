@@ -14,7 +14,10 @@ __version__ = "2.0.0"
 
 import argparse
 import dataclasses
+import difflib
 import enum
+import errno
+import filecmp
 import json
 import os
 import pathlib
@@ -596,6 +599,150 @@ def cmd_status(manifest: Manifest) -> int:
     return EXIT_OK if all(action.kind is Kind.OK for action in actions) else EXIT_PROBLEMS
 
 
+def _fsync_path(path: str) -> None:
+    """fsync a single file or directory entry."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _fsync_tree(path: str) -> None:
+    """fsync `path` (recursively, if a directory) and its parent directory.
+
+    Called after a cross-device copy and before the original is deleted, so
+    the copy is durable on disk first.
+    """
+    if os.path.isdir(path):
+        for root, _dirs, files in os.walk(path):
+            for name in files:
+                _fsync_path(os.path.join(root, name))
+            _fsync_path(root)
+    else:
+        _fsync_path(path)
+    parent = os.path.dirname(path)
+    if parent:
+        _fsync_path(parent)
+
+
+def _verify_identical(original: str, copy: str) -> None:
+    """Raise DotError if `copy` isn't a byte-for-byte match of `original`.
+
+    Called after a cross-device copy and before the original is deleted, so
+    a partial or corrupt copy is caught while the original is still intact.
+    """
+    if os.path.isdir(original):
+        for root, _dirs, files in os.walk(original):
+            rel_root = os.path.relpath(root, original)
+            for name in files:
+                orig_file = os.path.join(root, name)
+                copy_file = os.path.join(copy, rel_root, name)
+                if not filecmp.cmp(orig_file, copy_file, shallow=False):
+                    raise DotError(f"adopt: copy verification failed for {orig_file}")
+    elif not filecmp.cmp(original, copy, shallow=False):
+        raise DotError(f"adopt: copy verification failed for {copy}")
+
+
+def _adopt_move(target: str, source: str) -> None:
+    """Move `target` to `source`, so the file exists somewhere at every instant.
+
+    Tries a same-filesystem `os.rename` first — atomic, no window at all.
+    On EXDEV (cross-device), falls back to a full copy (`shutil.copy2` for a
+    file, `shutil.copytree` for a directory), fsyncs the copy, verifies it
+    byte-for-byte against the original, and only then deletes the original —
+    so a crash mid-copy leaves the untouched original plus a partial copy,
+    never neither.
+    """
+    parent = os.path.dirname(source)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    try:
+        os.rename(target, source)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+
+    is_dir = os.path.isdir(target)
+    if is_dir:
+        shutil.copytree(target, source, symlinks=True)
+    else:
+        shutil.copy2(target, source)
+
+    _fsync_tree(source)
+    _verify_identical(target, source)
+
+    if is_dir:
+        shutil.rmtree(target)
+    else:
+        os.unlink(target)
+
+
+def cmd_adopt(manifest: Manifest, target: str, *, dry_run: bool, assume_yes: bool) -> int:
+    """Absorb a real, existing file/dir at `target` into the manifest's source tree.
+
+    `target` is expanded and normalized exactly as `resolve_pairs` normalizes
+    manifest targets, then looked up among the manifest's resolved
+    (target, source) pairs — including entries whose source doesn't exist
+    yet, which is the whole point of adopt. An unrecognized target raises
+    DotError naming the closest manifest targets by name (so a typo doesn't
+    just get "not found" with no leads).
+
+    `target` must exist and must not be a symlink (a symlink means something
+    already manages it — dot or otherwise — so there's nothing to adopt);
+    the manifest source must not already exist (adopt never overwrites the
+    repo's copy). The real move (`_adopt_move`) never leaves the file
+    existing nowhere. Finally the target is replaced with a symlink to its
+    new home, via `execute`, so dry-run/confirm/TTY-guard behavior matches
+    `dot link` exactly.
+
+    `--dry-run` previews the move and the link and returns without touching
+    the filesystem. Otherwise, unless `assume_yes`, a single `confirm` covers
+    the whole adopt (move + link) before anything is mutated.
+    """
+    normalized_target = os.path.normpath(expand_user_vars(target))
+    pairs, problems = resolve_pairs(manifest)
+    known: dict[str, str] = dict(pairs)
+    for problem in problems:
+        if problem.source is not None:
+            known.setdefault(problem.target, problem.source)
+
+    if normalized_target not in known:
+        near = difflib.get_close_matches(normalized_target, list(known), n=3)
+        hint = f"; closest manifest targets: {', '.join(near)}" if near else ""
+        raise DotError(f"{normalized_target} is not a manifest target{hint}")
+
+    source = known[normalized_target]
+
+    if not os.path.lexists(normalized_target):
+        raise DotError(f"{normalized_target}: no such file or directory, nothing to adopt")
+    if os.path.islink(normalized_target):
+        dest = os.readlink(normalized_target)
+        raise DotError(f"{normalized_target}: already a symlink -> {dest}, nothing to adopt")
+    if os.path.lexists(source):
+        raise DotError(
+            f"{normalized_target}: source {source} already exists; refusing to overwrite it"
+        )
+
+    link_action = Action(Kind.CREATE, normalized_target, source)
+    if dry_run:
+        emit(f"DRY-RUN move {normalized_target} -> {source}")
+        render([link_action], dry_run=True)
+        return EXIT_OK
+
+    if not assume_yes and not confirm(f"adopt {normalized_target} into {source}?"):
+        warn(f"{normalized_target}: skipped")
+        return EXIT_OK
+
+    _adopt_move(normalized_target, source)
+    good(f"moved {normalized_target} -> {source}")
+
+    result = execute([link_action], force=False, dry_run=False, assume_yes=True)
+    summarize(result)
+    return EXIT_OK if result.problems == 0 else EXIT_PROBLEMS
+
+
 def ensure_supported_platform() -> None:
     """Raise DotError on any non-POSIX platform (i.e. Windows).
 
@@ -790,7 +937,8 @@ def _run_status(args: argparse.Namespace) -> int:
 
 
 def _run_adopt(args: argparse.Namespace) -> int:
-    raise DotError("adopt lands in 2.0")
+    manifest = load_manifest(args.config, os.getcwd())
+    return cmd_adopt(manifest, args.target, dry_run=args.dry_run, assume_yes=args.yes)
 
 
 def main(argv: list[str] | None = None) -> int:
