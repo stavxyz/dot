@@ -847,8 +847,7 @@ def _build_parser() -> argparse.ArgumentParser:
     adopt = subparsers.add_parser(
         "adopt",
         help="absorb an existing file into the manifest",
-        description="Move an existing file/dir into the manifest's source tree, "
-        "then link it back.",
+        description="Move an existing file/dir into the manifest's source tree, then link it back.",
     )
     adopt.add_argument("target")
     adopt.add_argument("--dry-run", "-n", action="store_true", help="preview, mutate nothing")
