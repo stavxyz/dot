@@ -641,3 +641,70 @@ class TestPlanLink:
         before = sorted(os.listdir(tmp_path))
         dot.plan_link([(str(tmp_path / "t"), str(src))], [])
         assert sorted(os.listdir(tmp_path)) == before
+
+
+class TestPlanUnlink:
+    def test_owned_link_is_remove(self, tmp_path):
+        src = tmp_path / "repo" / "s"; src.parent.mkdir(); src.write_text("x")
+        t = tmp_path / "t"; t.symlink_to(src)
+        (a,) = dot.plan_unlink([(str(t), str(src))], str(tmp_path / "repo"))
+        assert a.kind == dot.Kind.REMOVE
+
+    def test_dangling_owned_link_is_remove(self, tmp_path):
+        gone = tmp_path / "repo" / "gone"
+        t = tmp_path / "t"; t.symlink_to(gone)  # dangling
+        (a,) = dot.plan_unlink([(str(t), str(gone))], str(tmp_path / "repo"))
+        assert a.kind == dot.Kind.REMOVE
+
+    def test_foreign_link_is_kept(self, tmp_path):
+        src = tmp_path / "repo" / "s"; src.parent.mkdir(); src.write_text("x")
+        elsewhere = tmp_path / "elsewhere"; elsewhere.write_text("y")
+        t = tmp_path / "t"; t.symlink_to(elsewhere)
+        (a,) = dot.plan_unlink([(str(t), str(src))], str(tmp_path / "repo"))
+        assert a.kind == dot.Kind.KEEP_FOREIGN and str(elsewhere) in a.detail
+
+    def test_regular_file_is_kept(self, tmp_path):
+        src = tmp_path / "repo" / "s"
+        t = tmp_path / "t"; t.write_text("mine")
+        (a,) = dot.plan_unlink([(str(t), str(src))], str(tmp_path / "repo"))
+        assert a.kind == dot.Kind.KEEP_FOREIGN
+
+    def test_absent_target_is_ok(self, tmp_path):
+        (a,) = dot.plan_unlink([(str(tmp_path / "t"), str(tmp_path / "s"))], str(tmp_path))
+        assert a.kind == dot.Kind.OK
+
+    def test_unlink_planning_survives_deleted_repo(self, tmp_path):
+        # repo dir entirely gone; links on disk point into it
+        repo = tmp_path / "repo"
+        t = tmp_path / "t"; t.symlink_to(repo / "s")
+        (a,) = dot.plan_unlink([(str(t), str(repo / "s"))], str(repo))
+        assert a.kind == dot.Kind.REMOVE
+
+    def test_resolve_pairs_for_unlink_keeps_missing_sources(self, tmp_path):
+        p = tmp_path / "dotfiles.json"
+        p.write_text(json.dumps({"links": {str(tmp_path / "t"): "gone"}}))
+        m = dot.load_manifest(str(p), str(tmp_path))
+        pairs, problems = dot.resolve_pairs(m, for_unlink=True)
+        assert pairs == [(str(tmp_path / "t"), str(tmp_path / "gone"))]
+        assert problems == []
+
+    def test_resolve_pairs_for_unlink_recovers_glob_targets_from_disk(self, tmp_path):
+        repo = tmp_path / "repo"  # never created — deleted-repo scenario
+        into = tmp_path / "into"; into.mkdir()
+        (into / "a").symlink_to(repo / "payload" / "a")
+        (into / "keepme").symlink_to(tmp_path / "other")
+        p = tmp_path / "dotfiles.json"
+        p.write_text(json.dumps({"dotfiles": str(repo), "links": {str(into): "payload/*"}}))
+        m = dot.load_manifest(str(p), str(tmp_path))
+        pairs, _ = dot.resolve_pairs(m, for_unlink=True)
+        assert (str(into / "a"), str(repo / "payload" / "a")) in pairs
+        assert all(t != str(into / "keepme") for t, _ in pairs)
+
+    def test_planners_emit_only_declared_kinds(self, tmp_path):
+        src = tmp_path / "s"; src.write_text("x")
+        t = tmp_path / "t"; t.write_text("conflict")
+        pairs = [(str(t), str(src)), (str(tmp_path / "new"), str(src))]
+        link_kinds = {a.kind for a in dot.plan_link(pairs, [])}
+        unlink_kinds = {a.kind for a in dot.plan_unlink(pairs, str(tmp_path))}
+        assert link_kinds <= set(dot.Kind) and unlink_kinds <= set(dot.Kind)
+        assert unlink_kinds <= {dot.Kind.OK, dot.Kind.REMOVE, dot.Kind.KEEP_FOREIGN}

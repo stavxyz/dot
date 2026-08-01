@@ -243,7 +243,9 @@ def load_manifest(config_arg: str | None, cwd: str) -> Manifest:
 _GLOB_CHARS_RE = re.compile(r"[*?\[]")
 
 
-def resolve_pairs(manifest: Manifest) -> tuple[list[tuple[str, str]], list[Action]]:
+def resolve_pairs(
+    manifest: Manifest, for_unlink: bool = False
+) -> tuple[list[tuple[str, str]], list[Action]]:
     """Resolve manifest links into absolute (target, source) pairs.
 
     Relative sources join `manifest.base_dir`; absolute sources pass through.
@@ -252,6 +254,13 @@ def resolve_pairs(manifest: Manifest) -> tuple[list[tuple[str, str]], list[Actio
     (hidden files included); each match links into the target treated as a
     directory. Problems (empty glob, missing plain source) are collected as
     Actions and do not abort the run. Output is sorted by target.
+
+    `for_unlink=True` supports `dot unlink` running after the source repo
+    is gone: a missing plain source is kept as a pair instead of reported as
+    MISSING_SOURCE (nothing to point at any more, but the target may still
+    need removing), and a glob that matches nothing falls back to scanning
+    the target directory on disk for symlinks pointing under
+    `manifest.base_dir`, emitting each as a (target, readlink(target)) pair.
     """
     pairs: list[tuple[str, str]] = []
     problems: list[Action] = []
@@ -270,20 +279,42 @@ def resolve_pairs(manifest: Manifest) -> tuple[list[tuple[str, str]], list[Actio
         if _GLOB_CHARS_RE.search(source):
             base, _, rel_pattern = source.rpartition(os.sep)
             matches = sorted(pathlib.Path(base).glob(rel_pattern))
-            if not matches:
+            if matches:
+                for match in matches:
+                    pairs.append((os.path.join(target, match.name), str(match)))
+            elif for_unlink:
+                pairs.extend(_recover_glob_targets_from_disk(target, manifest.base_dir))
+            else:
                 problems.append(
                     Action(Kind.MISSING_SOURCE, target, source, "glob matched nothing")
                 )
-                continue
-            for match in matches:
-                pairs.append((os.path.join(target, match.name), str(match)))
-        elif not os.path.lexists(source):
-            problems.append(Action(Kind.MISSING_SOURCE, target, source))
-        else:
+        elif for_unlink or os.path.lexists(source):
             pairs.append((target, source))
+        else:
+            problems.append(Action(Kind.MISSING_SOURCE, target, source))
 
     pairs.sort(key=lambda pair: pair[0])
     return pairs, problems
+
+
+def _recover_glob_targets_from_disk(target: str, base_dir: str) -> list[tuple[str, str]]:
+    """Reconstruct (target, source) pairs for a glob whose source tree is gone.
+
+    Scans `target` (the directory the glob would have populated) for
+    symlinks pointing under `base_dir`, returning each as a pair with its
+    literal `readlink` value as the source. Never touches `base_dir` itself.
+    """
+    if not os.path.isdir(target):
+        return []
+    prefix = base_dir + os.sep
+    recovered: list[tuple[str, str]] = []
+    for entry in sorted(os.listdir(target)):
+        full = os.path.join(target, entry)
+        if os.path.islink(full):
+            dest = os.readlink(full)
+            if dest.startswith(prefix):
+                recovered.append((full, dest))
+    return recovered
 
 
 def plan_link(pairs: list[tuple[str, str]], problems: list[Action]) -> list[Action]:
@@ -339,6 +370,40 @@ def plan_link(pairs: list[tuple[str, str]], problems: list[Action]) -> list[Acti
             )
         else:
             actions.append(problem)
+
+    actions.sort(key=lambda a: a.target)
+    return actions
+
+
+def plan_unlink(pairs: list[tuple[str, str]], base_dir: str) -> list[Action]:
+    """Compute the reverse plan for `dot unlink`: pure inspection, zero mutation.
+
+    Ownership is decided from the target side only — `source` is never
+    stat'd, so this works even after the source repo has been deleted. For
+    each (target, source) pair: an absent target is OK; a symlink whose
+    `readlink` equals `source` is REMOVE; a DANGLING symlink whose literal
+    `readlink` equals `source` or starts with `base_dir + os.sep` is also
+    REMOVE (the dangling-cleanup fix — covers links left pointing into a
+    repo that no longer exists); any other symlink is KEEP_FOREIGN (detail
+    names where it points); a regular file or directory is KEEP_FOREIGN.
+    Output is sorted by target. Never touches the filesystem beyond
+    lstat/readlink/exists on the target.
+    """
+    actions: list[Action] = []
+    prefix = base_dir + os.sep
+
+    for target, source in pairs:
+        if not os.path.lexists(target):
+            actions.append(Action(Kind.OK, target, source))
+        elif os.path.islink(target):
+            dest = os.readlink(target)
+            dangling = not os.path.exists(target)
+            if dest == source or (dangling and dest.startswith(prefix)):
+                actions.append(Action(Kind.REMOVE, target, source))
+            else:
+                actions.append(Action(Kind.KEEP_FOREIGN, target, source, f"points to {dest}"))
+        else:
+            actions.append(Action(Kind.KEEP_FOREIGN, target, source))
 
     actions.sort(key=lambda a: a.target)
     return actions
