@@ -8,6 +8,7 @@ Reads a manifest (dotfiles.json) mapping link targets to sources, computes a
 plan, and executes it. `dot status` shows drift; `--dry-run` previews any
 mutation; nothing outside the manifest is ever touched.
 """
+
 from __future__ import annotations
 
 __version__ = "2.0.0"
@@ -130,10 +131,7 @@ def _resolve_manifest_path(config_arg: str | None, cwd: str) -> str:
     else:
         hint = "dotfiles.json"
 
-    raise DotError(
-        f"no manifest found ({hint} in {cwd}); "
-        "create one, e.g.: dot link TARGET SOURCE"
-    )
+    raise DotError(f"no manifest found ({hint} in {cwd}); create one, e.g.: dot link TARGET SOURCE")
 
 
 def _parse_manifest(manifest_path: str) -> object:
@@ -170,8 +168,7 @@ def load_manifest(config_arg: str | None, cwd: str) -> Manifest:
 
     if not isinstance(obj, dict):
         raise DotError(
-            f"manifest {manifest_path}: top-level must be an object, "
-            f"got {type(obj).__name__}"
+            f"manifest {manifest_path}: top-level must be an object, got {type(obj).__name__}"
         )
 
     violations: list[str] = []
@@ -197,8 +194,7 @@ def load_manifest(config_arg: str | None, cwd: str) -> Manifest:
             continue
         if not isinstance(source, str) or source == "":
             violations.append(
-                f"link value for target {target!r} must be a non-empty string, "
-                f"got {source!r}"
+                f"link value for target {target!r} must be a non-empty string, got {source!r}"
             )
             continue
         try:
@@ -250,8 +246,11 @@ def resolve_pairs(
     Never calls realpath, so symlinked sources are preserved as-is. A source
     containing a glob character (`*?[`) expands via `pathlib.Path.glob`
     (hidden files included); each match links into the target treated as a
-    directory. Problems (empty glob, missing plain source) are collected as
-    Actions and do not abort the run. Output is sorted by target.
+    directory. Glob expansion is final-path-segment only: only the last
+    `os.sep`-delimited component of `source` may contain glob characters,
+    everything before it is used as a literal directory. Problems (empty
+    glob, missing plain source) are collected as Actions and do not abort
+    the run. Output is sorted by target.
 
     `for_unlink=True` supports `dot unlink` running after the source repo
     is gone: a missing plain source is kept as a pair instead of reported as
@@ -283,9 +282,7 @@ def resolve_pairs(
             elif for_unlink:
                 pairs.extend(_recover_glob_targets_from_disk(target, manifest.base_dir))
             else:
-                problems.append(
-                    Action(Kind.MISSING_SOURCE, target, source, "glob matched nothing")
-                )
+                problems.append(Action(Kind.MISSING_SOURCE, target, source, "glob matched nothing"))
         elif for_unlink or os.path.lexists(source):
             pairs.append((target, source))
         else:
@@ -346,9 +343,7 @@ def plan_link(pairs: list[tuple[str, str]], problems: list[Action]) -> list[Acti
         elif os.path.lexists(source):
             actions.append(Action(Kind.CONFLICT, target, source))
         else:
-            actions.append(
-                Action(Kind.ADOPTABLE, target, source, "run `dot adopt` to absorb it")
-            )
+            actions.append(Action(Kind.ADOPTABLE, target, source, "run `dot adopt` to absorb it"))
 
     for problem in problems:
         if problem.target in seen_targets:
@@ -764,9 +759,7 @@ def ensure_supported_platform() -> None:
     confusing OSError deep inside a planner.
     """
     if os.name != "posix":
-        raise DotError(
-            "dot does not support Windows; run under WSL or a POSIX-compatible shell."
-        )
+        raise DotError("dot does not support Windows; run under WSL or a POSIX-compatible shell.")
 
 
 def _looks_like_graphviz(argv: list[str]) -> bool:
@@ -777,7 +770,7 @@ def _looks_like_graphviz(argv: list[str]) -> bool:
     already failed, to add a pointer at the real Graphviz binary onto an
     otherwise-confusing usage error. Never consulted on the happy path.
     """
-    return any(a.startswith("-T") or a.startswith("-K") for a in argv) or any(
+    return any(a.startswith(("-T", "-K")) for a in argv) or any(
         a.endswith((".gv", ".dot")) for a in argv
     )
 
@@ -865,13 +858,12 @@ def _dry_run_tally(actions: list[Action], *, force: bool) -> Result:
         kind, target = action.kind, action.target
         if kind in (Kind.OK, Kind.KEEP_FOREIGN):
             result.skipped += 1
-        elif kind in (Kind.MISSING_SOURCE, Kind.ADOPTABLE):
-            result.problems += 1
-        elif kind in (Kind.REPOINT, Kind.BROKEN) and not force:
-            result.problems += 1
-        elif kind is Kind.CONFLICT and not force:
-            result.problems += 1
-        elif kind is Kind.CONFLICT and os.path.lexists(f"{target}.dot.bak"):
+        elif (
+            kind in (Kind.MISSING_SOURCE, Kind.ADOPTABLE)
+            or (kind in (Kind.REPOINT, Kind.BROKEN) and not force)
+            or (kind is Kind.CONFLICT and not force)
+            or (kind is Kind.CONFLICT and os.path.lexists(f"{target}.dot.bak"))
+        ):
             result.problems += 1
     return result
 
