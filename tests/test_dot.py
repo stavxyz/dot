@@ -863,7 +863,6 @@ class TestContract:
         run_dot("adopt", str(t), "--yes", cwd=tmp_path)
         assert (repo / "rc").read_text() == "precious"
 
-    @pytest.mark.xfail(reason="README table lands in Task 12", strict=True)
     def test_contract_table_rows_all_have_tests(self):
         readme = Path(__file__).parent.parent / "README.md"
         slugs = re.findall(r"<!-- contract: ([\w-]+) -->", readme.read_text())

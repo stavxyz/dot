@@ -793,10 +793,12 @@ def _graphviz_dot_hint() -> str:
 
 _EPILOG = """\
 examples:
+  dot status                     show drift without changing anything
+  dot link --dry-run             preview the manifest-driven plan
   dot link                       apply the manifest (dotfiles.json)
   dot link ~/.bashrc ./bashrc    ad-hoc: link one pair, no manifest involved
   dot unlink --dry-run           preview manifest-driven removal
-  dot status                     show drift without changing anything
+  dot adopt ~/.bashrc            move an existing file into the repo, then link it
 """
 
 
@@ -810,7 +812,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"dot {__version__}")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    link = subparsers.add_parser("link", help="create or repair symlinks")
+    link = subparsers.add_parser(
+        "link",
+        help="create or repair symlinks",
+        description="Create or repair symlinks from the manifest, or a single ad-hoc "
+        "TARGET SOURCE pair.",
+    )
     link.add_argument("pos", nargs="*", metavar="TARGET SOURCE", help="ad-hoc single pair")
     link.add_argument("--dry-run", "-n", action="store_true", help="preview, mutate nothing")
     link.add_argument("--force", action="store_true", help="repoint/replace conflicting paths")
@@ -818,18 +825,31 @@ def _build_parser() -> argparse.ArgumentParser:
     link.add_argument("--config", "-c", metavar="PATH", help="manifest path")
     link.add_argument("--verbose", "-v", action="store_true", help="also show up-to-date rows")
 
-    unlink = subparsers.add_parser("unlink", help="remove symlinks dot created")
+    unlink = subparsers.add_parser(
+        "unlink",
+        help="remove symlinks dot created",
+        description="Remove symlinks the manifest owns, or a single ad-hoc TARGET.",
+    )
     unlink.add_argument("pos", nargs="*", metavar="TARGET", help="ad-hoc single target")
     unlink.add_argument("--dry-run", "-n", action="store_true", help="preview, mutate nothing")
     unlink.add_argument("--yes", "-y", action="store_true", help="assume yes, never prompt")
     unlink.add_argument("--config", "-c", metavar="PATH", help="manifest path")
     unlink.add_argument("--verbose", "-v", action="store_true", help="also show up-to-date rows")
 
-    status = subparsers.add_parser("status", help="show link drift; changes nothing")
+    status = subparsers.add_parser(
+        "status",
+        help="show link drift; changes nothing",
+        description="Show link drift without changing anything on disk.",
+    )
     status.add_argument("--config", "-c", metavar="PATH", help="manifest path")
     status.add_argument("--verbose", "-v", action="store_true", help="no-op; status shows all")
 
-    adopt = subparsers.add_parser("adopt", help="absorb an existing file into the manifest")
+    adopt = subparsers.add_parser(
+        "adopt",
+        help="absorb an existing file into the manifest",
+        description="Move an existing file/dir into the manifest's source tree, "
+        "then link it back.",
+    )
     adopt.add_argument("target")
     adopt.add_argument("--dry-run", "-n", action="store_true", help="preview, mutate nothing")
     adopt.add_argument("--yes", "-y", action="store_true", help="assume yes, never prompt")
