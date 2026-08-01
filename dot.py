@@ -687,12 +687,45 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _dry_run_tally(actions: list[Action], *, force: bool) -> Result:
+    """Classify a dry-run plan into a Result without printing or mutating.
+
+    `--dry-run` is a pure rendering: the preview line for every action
+    comes from `render` alone, so this never calls `execute` (which would
+    print its own, differently-formatted preview line and double up the
+    output). Mirrors `execute`'s own accounting for the non-actionable
+    branches — OK/KEEP_FOREIGN are skipped; MISSING_SOURCE/ADOPTABLE and any
+    REPOINT/BROKEN/CONFLICT that needs `--force` (or whose `.dot.bak`
+    already exists) are problems — so the summary line stays accurate.
+    Actionable kinds that would mutate are previewed by `render` alone and
+    left untallied here, matching `execute`'s own dry-run behavior where
+    `acted` never increments without a real mutation.
+    """
+    result = Result()
+    for action in actions:
+        kind, target = action.kind, action.target
+        if kind in (Kind.OK, Kind.KEEP_FOREIGN):
+            result.skipped += 1
+        elif kind in (Kind.MISSING_SOURCE, Kind.ADOPTABLE):
+            result.problems += 1
+        elif kind in (Kind.REPOINT, Kind.BROKEN) and not force:
+            result.problems += 1
+        elif kind is Kind.CONFLICT and not force:
+            result.problems += 1
+        elif kind is Kind.CONFLICT and os.path.lexists(f"{target}.dot.bak"):
+            result.problems += 1
+    return result
+
+
 def _render_and_execute(
     actions: list[Action], *, dry_run: bool, force: bool, assume_yes: bool, verbose: bool
 ) -> int:
     visible = actions if verbose else [a for a in actions if a.kind is not Kind.OK]
     render(visible, dry_run=dry_run)
-    result = execute(actions, force=force, dry_run=dry_run, assume_yes=assume_yes)
+    if dry_run:
+        result = _dry_run_tally(actions, force=force)
+    else:
+        result = execute(actions, force=force, dry_run=False, assume_yes=assume_yes)
     summarize(result)
     return EXIT_PROBLEMS if result.problems else EXIT_OK
 
@@ -718,7 +751,15 @@ def _run_link(args: argparse.Namespace) -> int:
         target_arg, source_arg = args.pos
         target = os.path.abspath(expand_user_vars(target_arg))
         source = os.path.abspath(expand_user_vars(source_arg))
-        actions = plan_link([(target, source)], [])
+        # Ad-hoc mode is a single literal pair (no glob), so the only check
+        # `resolve_pairs` would otherwise perform is `lexists(source)`;
+        # mirror it here so a missing source is a MISSING_SOURCE problem
+        # (exit 1, nothing created) instead of reaching plan_link's CREATE
+        # branch, which never checks source existence on its own.
+        if os.path.lexists(source):
+            actions = plan_link([(target, source)], [])
+        else:
+            actions = plan_link([], [Action(Kind.MISSING_SOURCE, target, source)])
     else:
         manifest = load_manifest(args.config, os.getcwd())
         pairs, problems = resolve_pairs(manifest)

@@ -479,6 +479,14 @@ class TestCli:
         assert os.readlink(tmp_path / "t") == str(tmp_path / "src")
         assert not os.path.lexists(tmp_path / "SHOULD_NOT_EXIST")
 
+    def test_adhoc_link_missing_source_is_problem(self, tmp_path):
+        target = tmp_path / "t"
+        missing_source = tmp_path / "missing-src"
+        r = run_dot("link", str(target), str(missing_source), "--yes", cwd=tmp_path)
+        assert r.returncode == 1
+        assert not os.path.lexists(target)
+        assert "missing" in r.stderr
+
     def test_unlink_removes_owned_and_keeps_foreign(self, tmp_path):
         (tmp_path / "src").write_text("x")
         t = tmp_path / "t"; t.symlink_to(tmp_path / "src")
