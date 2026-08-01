@@ -21,6 +21,7 @@ import functools
 import glob
 import json
 import os
+import pathlib
 import re
 import sys
 
@@ -237,6 +238,52 @@ def load_manifest(config_arg: str | None, cwd: str) -> Manifest:
         base_dir = os.path.dirname(os.path.abspath(manifest_path))
 
     return Manifest(base_dir=base_dir, links=validated_links, path=manifest_path)
+
+
+_GLOB_CHARS_RE = re.compile(r"[*?\[]")
+
+
+def resolve_pairs(manifest: Manifest) -> tuple[list[tuple[str, str]], list[Action]]:
+    """Resolve manifest links into absolute (target, source) pairs.
+
+    Relative sources join `manifest.base_dir`; absolute sources pass through.
+    Never calls realpath, so symlinked sources are preserved as-is. A source
+    containing a glob character (`*?[`) expands via `pathlib.Path.glob`
+    (hidden files included); each match links into the target treated as a
+    directory. Problems (empty glob, missing plain source) are collected as
+    Actions and do not abort the run. Output is sorted by target.
+    """
+    pairs: list[tuple[str, str]] = []
+    problems: list[Action] = []
+
+    for raw_target, raw_source in manifest.links.items():
+        target = os.path.normpath(expand_user_vars(raw_target))
+        assert os.path.isabs(target), f"target not absolute after expansion: {target!r}"
+
+        expanded_source = expand_user_vars(raw_source)
+        source = (
+            expanded_source
+            if os.path.isabs(expanded_source)
+            else os.path.join(manifest.base_dir, expanded_source)
+        )
+
+        if _GLOB_CHARS_RE.search(source):
+            base, _, rel_pattern = source.rpartition(os.sep)
+            matches = sorted(pathlib.Path(base).glob(rel_pattern))
+            if not matches:
+                problems.append(
+                    Action(Kind.MISSING_SOURCE, target, source, "glob matched nothing")
+                )
+                continue
+            for match in matches:
+                pairs.append((os.path.join(target, match.name), str(match)))
+        elif not os.path.lexists(source):
+            problems.append(Action(Kind.MISSING_SOURCE, target, source))
+        else:
+            pairs.append((target, source))
+
+    pairs.sort(key=lambda pair: pair[0])
+    return pairs, problems
 
 
 # Legacy shims — the 1.1.0 machinery still calls these; all of it

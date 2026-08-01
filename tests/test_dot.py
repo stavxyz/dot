@@ -551,3 +551,48 @@ class TestManifest:
             monkeypatch.setattr(dot, "yaml", None)
             with pytest.raises(dot.DotError):
                 dot.load_manifest(None, str(tmp_path))
+
+
+class TestResolvePairs:
+    def _mani(self, tmp_path, links, base=None):
+        obj = {"links": links} | ({"dotfiles": base} if base else {})
+        p = tmp_path / "dotfiles.json"; p.write_text(json.dumps(obj))
+        return dot.load_manifest(str(p), str(tmp_path))
+
+    def test_relative_source_joins_base_dir(self, tmp_path):
+        (tmp_path / "bashrc").write_text("x")
+        m = self._mani(tmp_path, {str(tmp_path / "home" / ".bashrc"): "bashrc"})
+        pairs, problems = dot.resolve_pairs(m)
+        assert pairs == [(str(tmp_path / "home" / ".bashrc"), str(tmp_path / "bashrc"))]
+        assert problems == []
+
+    def test_symlinked_source_not_flattened(self, tmp_path):
+        real = tmp_path / "real"; real.write_text("x")
+        alias = tmp_path / "alias"; alias.symlink_to(real)
+        m = self._mani(tmp_path, {str(tmp_path / "t"): "alias"})
+        pairs, _ = dot.resolve_pairs(m)
+        assert pairs[0][1] == str(alias)
+
+    def test_glob_includes_hidden_files(self, tmp_path):
+        d = tmp_path / "payload"; d.mkdir()
+        (d / ".hidden").write_text("h"); (d / "visible").write_text("v")
+        m = self._mani(tmp_path, {str(tmp_path / "into"): "payload/*"})
+        pairs, problems = dot.resolve_pairs(m)
+        names = sorted(os.path.basename(t) for t, _ in pairs)
+        assert names == [".hidden", "visible"] and problems == []
+
+    def test_empty_glob_is_problem_not_abort(self, tmp_path):
+        (tmp_path / "empty").mkdir()
+        (tmp_path / "f").write_text("x")
+        m = self._mani(tmp_path, {
+            str(tmp_path / "into"): "empty/*",
+            str(tmp_path / "t2"): "f",
+        })
+        pairs, problems = dot.resolve_pairs(m)
+        assert len(pairs) == 1  # the good entry survives
+        assert [p.kind for p in problems] == [dot.Kind.MISSING_SOURCE]
+
+    def test_missing_plain_source_is_problem_not_abort(self, tmp_path):
+        m = self._mani(tmp_path, {str(tmp_path / "t"): "nope"})
+        pairs, problems = dot.resolve_pairs(m)
+        assert pairs == [] and problems[0].kind == dot.Kind.MISSING_SOURCE
