@@ -689,6 +689,12 @@ def cmd_adopt(manifest: Manifest, target: str, *, dry_run: bool, assume_yes: boo
     DotError naming the closest manifest targets by name (so a typo doesn't
     just get "not found" with no leads).
 
+    The resolved source must not itself be a glob pattern (`*`, `?`, `[`):
+    a glob source describes a whole tree of destinations, not one, so
+    there's no single place to move `target` into — raises DotError rather
+    than moving the real file/dir to a nonsense literal path containing an
+    unexpanded glob character.
+
     `target` must exist and must not be a symlink (a symlink means something
     already manages it — dot or otherwise — so there's nothing to adopt);
     the manifest source must not already exist (adopt never overwrites the
@@ -714,6 +720,12 @@ def cmd_adopt(manifest: Manifest, target: str, *, dry_run: bool, assume_yes: boo
         raise DotError(f"{normalized_target} is not a manifest target{hint}")
 
     source = known[normalized_target]
+
+    if _GLOB_CHARS_RE.search(source):
+        raise DotError(
+            f"{normalized_target}: source {source!r} is a glob pattern, not a single "
+            "destination; adopt can't tell where inside it the file belongs"
+        )
 
     if not os.path.lexists(normalized_target):
         raise DotError(f"{normalized_target}: no such file or directory, nothing to adopt")
@@ -938,7 +950,12 @@ def _run_status(args: argparse.Namespace) -> int:
 
 def _run_adopt(args: argparse.Namespace) -> int:
     manifest = load_manifest(args.config, os.getcwd())
-    return cmd_adopt(manifest, args.target, dry_run=args.dry_run, assume_yes=args.yes)
+    # Parity with _run_link/_run_unlink's ad-hoc positional args: abspath the
+    # CLI-supplied target against cwd so a relative argument (e.g. `dot adopt
+    # .bashrc` run from $HOME) can match the manifest's absolute target key,
+    # instead of failing with a confusing "not a manifest target".
+    target = os.path.abspath(expand_user_vars(args.target))
+    return cmd_adopt(manifest, target, dry_run=args.dry_run, assume_yes=args.yes)
 
 
 def main(argv: list[str] | None = None) -> int:

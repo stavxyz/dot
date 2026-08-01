@@ -4,6 +4,7 @@ Tests for dot.py - Verifies behavior of zero-dependency refactored version.
 """
 
 import dataclasses
+import errno
 import json
 import os
 import subprocess
@@ -474,6 +475,70 @@ class TestAdopt:
         assert not (tmp_path / "repo" / "rc").exists()
         assert "DRY-RUN" in capsys.readouterr().out
 
+    def test_adopt_refuses_glob_source(self, tmp_path):
+        # A manifest entry whose glob source matches nothing on disk (e.g.
+        # the repo tree hasn't been populated yet) still resolves to a
+        # "source" string carrying the unexpanded glob. If a real dir/file
+        # already sits at the target, plan_link promotes it to ADOPTABLE and
+        # hints "run `dot adopt`" — adopt must refuse rather than moving the
+        # real target to a literal path containing `*`.
+        repo = tmp_path / "repo"; repo.mkdir()
+        p = tmp_path / "dotfiles.json"
+        p.write_text(json.dumps({
+            "dotfiles": str(repo),
+            "links": {str(tmp_path / "into"): "config/*.conf"},
+        }))
+        m = dot.load_manifest(str(p), str(tmp_path))
+        target_dir = tmp_path / "into"; target_dir.mkdir()
+        (target_dir / "somefile").write_text("real content")
+        with pytest.raises(dot.DotError, match="glob"):
+            dot.cmd_adopt(m, str(target_dir), dry_run=False, assume_yes=True)
+        assert (target_dir / "somefile").read_text() == "real content"
+        assert not (repo / "config").exists()
+
+    def test_adopt_cross_device_move(self, tmp_path, monkeypatch):
+        m = self._mani(tmp_path)
+        t = tmp_path / ".rc"; t.write_text("precious")
+
+        def fake_rename(*_a, **_kw):
+            raise OSError(errno.EXDEV, "cross-device link")
+
+        monkeypatch.setattr(dot.os, "rename", fake_rename)
+        assert dot.cmd_adopt(m, str(t), dry_run=False, assume_yes=True) == dot.EXIT_OK
+        assert (tmp_path / "repo" / "rc").read_text() == "precious"
+        assert os.path.islink(t)
+        assert os.readlink(t) == str(tmp_path / "repo" / "rc")
+
+    def test_adopt_cross_device_verify_failure_keeps_original(self, tmp_path, monkeypatch):
+        # The load-bearing never-lose-data property: if the copy can't be
+        # verified byte-for-byte, the original must survive untouched — no
+        # deletion happens until after a successful verify.
+        m = self._mani(tmp_path)
+        t = tmp_path / ".rc"; t.write_text("precious")
+
+        def fake_rename(*_a, **_kw):
+            raise OSError(errno.EXDEV, "cross-device link")
+
+        def fake_verify(*_a, **_kw):
+            raise dot.DotError("adopt: copy verification failed")
+
+        monkeypatch.setattr(dot.os, "rename", fake_rename)
+        monkeypatch.setattr(dot, "_verify_identical", fake_verify)
+        with pytest.raises(dot.DotError, match="verification"):
+            dot.cmd_adopt(m, str(t), dry_run=False, assume_yes=True)
+        assert t.read_text() == "precious"
+        assert not os.path.islink(t)
+
+    def test_adopt_decline_confirm(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(dot.sys.stdin, "isatty", lambda: True)
+        monkeypatch.setattr("builtins.input", lambda prompt="": "n")
+        m = self._mani(tmp_path)
+        t = tmp_path / ".rc"; t.write_text("precious")
+        assert dot.cmd_adopt(m, str(t), dry_run=False, assume_yes=False) == dot.EXIT_OK
+        assert t.read_text() == "precious"
+        assert not os.path.islink(t)
+        assert not (tmp_path / "repo" / "rc").exists()
+
 
 class TestPlatformGuard:
     def test_non_posix_rejected(self, monkeypatch):
@@ -563,6 +628,25 @@ class TestCli:
         self._manifest(tmp_path, {str(tmp_path / "t"): "src"})
         r = run_dot("status", cwd=tmp_path)
         assert r.returncode == 1 and "create" in r.stdout
+
+    def test_adopt_cli_subcommand(self, tmp_path):
+        self._manifest(tmp_path, {str(tmp_path / ".rc"): "rc"})
+        t = tmp_path / ".rc"; t.write_text("precious")
+        r = run_dot("adopt", str(t), "--yes", cwd=tmp_path)
+        assert r.returncode == 0, r.stderr
+        assert (tmp_path / "rc").read_text() == "precious"
+        assert os.readlink(t) == str(tmp_path / "rc")
+
+    def test_adopt_relative_target_resolves(self, tmp_path):
+        # dot adopt .bashrc (relative) run from the manifest dir must resolve
+        # against cwd and match the manifest's absolute target key, exactly
+        # as the ad-hoc positional args of `dot link`/`dot unlink` do.
+        self._manifest(tmp_path, {str(tmp_path / ".rc"): "rc"})
+        t = tmp_path / ".rc"; t.write_text("precious")
+        r = run_dot("adopt", ".rc", "--yes", cwd=tmp_path)
+        assert r.returncode == 0, r.stderr
+        assert (tmp_path / "rc").read_text() == "precious"
+        assert os.readlink(t) == str(tmp_path / "rc")
 
 
 class TestGraphvizCourtesy:
