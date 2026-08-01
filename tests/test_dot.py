@@ -467,3 +467,87 @@ class TestAction:
             "CREATE", "OK", "REPOINT", "CONFLICT", "BROKEN",
             "MISSING_SOURCE", "ADOPTABLE", "REMOVE", "KEEP_FOREIGN",
         }
+
+
+class TestManifest:
+    def _write(self, tmp_path, obj):
+        p = tmp_path / "dotfiles.json"
+        p.write_text(json.dumps(obj))
+        return str(p)
+
+    def test_loads_minimal_manifest(self, tmp_path):
+        p = self._write(tmp_path, {"links": {"~/.x": "x"}})
+        m = dot.load_manifest(p, str(tmp_path))
+        assert m.links == {"~/.x": "x"}
+        assert m.base_dir == str(tmp_path)
+
+    def test_dotfiles_key_expanded_not_realpathed(self, tmp_path, monkeypatch):
+        real = tmp_path / "real"; real.mkdir()
+        linkdir = tmp_path / "linkdir"; linkdir.symlink_to(real)
+        p = self._write(tmp_path, {"dotfiles": str(linkdir), "links": {"~/.x": "x"}})
+        m = dot.load_manifest(p, str(tmp_path))
+        assert m.base_dir == str(linkdir)  # NOT resolved to `real`
+
+    def test_explicit_missing_config_is_hard_error(self, tmp_path):
+        with pytest.raises(dot.DotError, match="no such"):
+            dot.load_manifest(str(tmp_path / "nope.json"), str(tmp_path))
+
+    def test_no_manifest_anywhere_is_hard_error_with_hint(self, tmp_path):
+        with pytest.raises(dot.DotError, match="dot link TARGET SOURCE"):
+            dot.load_manifest(None, str(tmp_path))
+
+    def test_unknown_top_level_key_rejected(self, tmp_path):
+        p = self._write(tmp_path, {"links": {}, "home": "~"})
+        with pytest.raises(dot.DotError, match="home"):
+            dot.load_manifest(p, str(tmp_path))
+
+    def test_non_object_top_level_rejected(self, tmp_path):
+        p = tmp_path / "dotfiles.json"; p.write_text("[]")
+        with pytest.raises(dot.DotError, match="object"):
+            dot.load_manifest(str(p), str(tmp_path))
+
+    def test_non_string_link_value_rejected(self, tmp_path):
+        p = self._write(tmp_path, {"links": {"~/.x": 1}})
+        with pytest.raises(dot.DotError, match="~/.x"):
+            dot.load_manifest(p, str(tmp_path))
+
+    def test_empty_link_value_rejected(self, tmp_path):
+        p = self._write(tmp_path, {"links": {"~/.x": ""}})
+        with pytest.raises(dot.DotError, match="~/.x"):
+            dot.load_manifest(p, str(tmp_path))
+
+    def test_duplicate_targets_after_normalization_rejected(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HOME", "/home/u")
+        p = self._write(tmp_path, {"links": {"~/x": "a", "$HOME/x": "b"}})
+        with pytest.raises(dot.DotError, match="duplicate"):
+            dot.load_manifest(p, str(tmp_path))
+
+    def test_undefined_env_var_rejected(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("NOPE_VAR", raising=False)
+        p = self._write(tmp_path, {"links": {"$NOPE_VAR/x": "a"}})
+        with pytest.raises(dot.DotError, match="NOPE_VAR"):
+            dot.load_manifest(p, str(tmp_path))
+
+    def test_root_target_rejected(self, tmp_path):
+        p = self._write(tmp_path, {"links": {"/": "a"}})
+        with pytest.raises(dot.DotError, match="/"):
+            dot.load_manifest(p, str(tmp_path))
+
+    def test_all_violations_reported_together(self, tmp_path):
+        p = self._write(tmp_path, {"links": {"~/.x": 1, "/": "a"}, "bogus": True})
+        with pytest.raises(dot.DotError) as ei:
+            dot.load_manifest(p, str(tmp_path))
+        s = str(ei.value)
+        assert "bogus" in s and "~/.x" in s and "/" in s
+
+    def test_yaml_fallback_only_when_importable(self, tmp_path, monkeypatch):
+        (tmp_path / "dotfiles.yaml").write_text("links:\n  ~/.x: x\n")
+        if dot.yaml is None:
+            with pytest.raises(dot.DotError):
+                dot.load_manifest(None, str(tmp_path))
+        else:
+            m = dot.load_manifest(None, str(tmp_path))
+            assert m.links == {"~/.x": "x"}
+            monkeypatch.setattr(dot, "yaml", None)
+            with pytest.raises(dot.DotError):
+                dot.load_manifest(None, str(tmp_path))

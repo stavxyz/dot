@@ -21,6 +21,7 @@ import functools
 import glob
 import json
 import os
+import re
 import sys
 
 # Optional YAML config support. PyYAML must never be a hard requirement:
@@ -83,6 +84,159 @@ class Action:
     target: str
     source: str | None
     detail: str = ""
+
+
+_UNEXPANDED_VAR_RE = re.compile(r"\$\{?\w+")
+
+
+def expand_user_vars(path: str) -> str:
+    """Expand ~ and $VAR/${VAR} references in `path`.
+
+    Raises DotError naming the variable and the offending path if any
+    reference is left unexpanded (i.e. the variable is unset). Never
+    calls realpath: symlinks in the expanded path are left exactly as
+    written.
+    """
+    expanded = os.path.expandvars(os.path.expanduser(path))
+    leftover = _UNEXPANDED_VAR_RE.search(expanded)
+    if leftover:
+        name = leftover.group().lstrip("${")
+        raise DotError(f"undefined variable {name!r} in path: {path}")
+    return expanded
+
+
+@dataclasses.dataclass(frozen=True)
+class Manifest:
+    base_dir: str
+    links: dict[str, str]
+    path: str
+
+
+def _resolve_manifest_path(config_arg: str | None, cwd: str) -> str:
+    if config_arg is not None:
+        if not os.path.isfile(config_arg):
+            raise DotError(f"no such manifest file: {config_arg}")
+        return config_arg
+
+    json_candidate = os.path.join(cwd, "dotfiles.json")
+    if os.path.isfile(json_candidate):
+        return json_candidate
+
+    if yaml is not None:
+        for name in ("dotfiles.yaml", "dotfiles.yml"):
+            candidate = os.path.join(cwd, name)
+            if os.path.isfile(candidate):
+                return candidate
+        hint = "dotfiles.json, dotfiles.yaml, or dotfiles.yml"
+    else:
+        hint = "dotfiles.json"
+
+    raise DotError(
+        f"no manifest found ({hint} in {cwd}); "
+        "create one, e.g.: dot link TARGET SOURCE"
+    )
+
+
+def _parse_manifest(manifest_path: str) -> object:
+    is_yaml = manifest_path.endswith((".yaml", ".yml"))
+    if is_yaml and yaml is None:
+        raise DotError(
+            f"{manifest_path} is a YAML manifest but PyYAML is not installed. "
+            "Install it (pip install PyYAML) or use a JSON manifest."
+        )
+    try:
+        with open(manifest_path, "r") as f:
+            obj = yaml.safe_load(f) if is_yaml else json.load(f)
+    except OSError as e:
+        raise DotError(f"failed to read manifest {manifest_path}: {e}") from e
+    except json.JSONDecodeError as e:
+        raise DotError(f"failed to parse manifest {manifest_path}: {e}") from e
+    except Exception as e:
+        if is_yaml and yaml is not None and isinstance(e, yaml.YAMLError):
+            raise DotError(f"failed to parse manifest {manifest_path}: {e}") from e
+        raise
+    return {} if obj is None else obj
+
+
+def load_manifest(config_arg: str | None, cwd: str) -> Manifest:
+    """Resolve and strictly validate the dotfiles manifest.
+
+    An explicit `config_arg` must exist as a file. Otherwise looks for
+    `dotfiles.json` in `cwd`, then `dotfiles.yaml`/`dotfiles.yml` (only
+    when PyYAML is importable). Every validation violation found is
+    collected and raised together as a single bulleted DotError.
+    """
+    manifest_path = _resolve_manifest_path(config_arg, cwd)
+    obj = _parse_manifest(manifest_path)
+
+    if not isinstance(obj, dict):
+        raise DotError(
+            f"manifest {manifest_path}: top-level must be an object, "
+            f"got {type(obj).__name__}"
+        )
+
+    violations: list[str] = []
+
+    for key in sorted(set(obj) - {"dotfiles", "links"}):
+        violations.append(f"unknown top-level key: {key!r}")
+
+    dotfiles_raw = obj.get("dotfiles")
+    if dotfiles_raw is not None and (not isinstance(dotfiles_raw, str) or not dotfiles_raw):
+        violations.append("'dotfiles' must be a non-empty string path")
+        dotfiles_raw = None
+
+    raw_links = obj.get("links", {})
+    if not isinstance(raw_links, dict):
+        violations.append("'links' must be an object mapping targets to sources")
+        raw_links = {}
+
+    validated_links: dict[str, str] = {}
+    seen_normalized: dict[str, str] = {}
+    for target, source in raw_links.items():
+        if not isinstance(target, str) or target == "":
+            violations.append(f"link target must be a non-empty string, got {target!r}")
+            continue
+        if not isinstance(source, str) or source == "":
+            violations.append(
+                f"link value for target {target!r} must be a non-empty string, "
+                f"got {source!r}"
+            )
+            continue
+        try:
+            expanded_target = expand_user_vars(target)
+        except DotError as e:
+            violations.append(str(e))
+            continue
+        normalized = os.path.normpath(expanded_target)
+        if normalized in ("/", ""):
+            violations.append(
+                f"target {target!r} normalizes to {normalized!r}, which is not allowed"
+            )
+            continue
+        if normalized in seen_normalized:
+            violations.append(
+                f"duplicate target after expansion: {target!r} and "
+                f"{seen_normalized[normalized]!r} both resolve to {normalized!r}"
+            )
+            continue
+        seen_normalized[normalized] = target
+        validated_links[target] = source
+
+    base_dir = None
+    if dotfiles_raw is not None:
+        try:
+            base_dir = expand_user_vars(dotfiles_raw)
+        except DotError as e:
+            violations.append(str(e))
+
+    if violations:
+        bulleted = "\n".join(f"  - {v}" for v in violations)
+        raise DotError(f"invalid manifest {manifest_path}:\n{bulleted}")
+
+    if base_dir is None:
+        base_dir = os.path.dirname(os.path.abspath(manifest_path))
+
+    return Manifest(base_dir=base_dir, links=validated_links, path=manifest_path)
 
 
 # Legacy shims — the 1.1.0 machinery still calls these; all of it
