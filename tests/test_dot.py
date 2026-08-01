@@ -80,6 +80,18 @@ class TestManifest:
         m = dot.load_manifest(p, str(tmp_path))
         assert m.base_dir == str(linkdir)  # NOT resolved to `real`
 
+    def test_dotfiles_key_trailing_slash_normalized(self, tmp_path):
+        # A trailing slash on the `dotfiles` key must not survive into
+        # base_dir: plan_unlink/_recover_glob_targets_from_disk compare
+        # against `base_dir + os.sep`, and a double separator there would
+        # silently break dangling-glob-link recovery after a repo deletion.
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        p = self._write(tmp_path, {"dotfiles": str(repo) + "/", "links": {"~/.x": "x"}})
+        m = dot.load_manifest(p, str(tmp_path))
+        assert m.base_dir == str(repo)
+        assert not m.base_dir.endswith("/")
+
     def test_explicit_missing_config_is_hard_error(self, tmp_path):
         with pytest.raises(dot.DotError, match="no such"):
             dot.load_manifest(str(tmp_path / "nope.json"), str(tmp_path))
@@ -771,6 +783,27 @@ class TestCli:
         assert r.returncode == 0, r.stderr
         assert (tmp_path / "rc").read_text() == "precious"
         assert os.readlink(t) == str(tmp_path / "rc")
+
+    def test_adopt_oserror_is_clean_not_traceback(self, tmp_path):
+        # A move-phase OSError (e.g. an unwritable repo dir) must never
+        # surface as a raw Python traceback: main() only catches DotError,
+        # so cmd_adopt must translate the OSError itself.
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (tmp_path / "dotfiles.json").write_text(
+            json.dumps({"dotfiles": str(repo), "links": {str(tmp_path / ".rc"): "rc"}})
+        )
+        t = tmp_path / ".rc"
+        t.write_text("precious")
+        os.chmod(repo, 0o555)
+        try:
+            r = run_dot("adopt", str(t), "--yes", cwd=tmp_path)
+            assert r.returncode == 2
+            assert "Traceback" not in r.stderr
+            assert t.read_text() == "precious"
+            assert not os.path.islink(t)
+        finally:
+            os.chmod(repo, 0o755)
 
 
 class TestGraphvizCourtesy:

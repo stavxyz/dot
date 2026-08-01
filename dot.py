@@ -220,7 +220,7 @@ def load_manifest(config_arg: str | None, cwd: str) -> Manifest:
     base_dir = None
     if dotfiles_raw is not None:
         try:
-            base_dir = expand_user_vars(dotfiles_raw)
+            base_dir = os.path.normpath(expand_user_vars(dotfiles_raw))
         except DotError as e:
             violations.append(str(e))
 
@@ -698,6 +698,10 @@ def cmd_adopt(manifest: Manifest, target: str, *, dry_run: bool, assume_yes: boo
     new home, via `execute`, so dry-run/confirm/TTY-guard behavior matches
     `dot link` exactly.
 
+    Any `OSError` from the move phase (e.g. an unwritable repo directory) is
+    caught and re-raised as a `DotError` naming the failing source — never a
+    raw traceback — so `main()` reports it as a clean, one-line, exit-2 error.
+
     `--dry-run` previews the move and the link and returns without touching
     the filesystem. Otherwise, unless `assume_yes`, a single `confirm` covers
     the whole adopt (move + link) before anything is mutated.
@@ -742,7 +746,10 @@ def cmd_adopt(manifest: Manifest, target: str, *, dry_run: bool, assume_yes: boo
         warn(f"{normalized_target}: skipped")
         return EXIT_OK
 
-    _adopt_move(normalized_target, source)
+    try:
+        _adopt_move(normalized_target, source)
+    except OSError as e:
+        raise DotError(f"adopt failed: {e.strerror or e}: {source}") from e
     good(f"moved {normalized_target} -> {source}")
 
     result = execute([link_action], force=False, dry_run=False, assume_yes=True)
@@ -853,7 +860,6 @@ def _build_parser() -> argparse.ArgumentParser:
     adopt.add_argument("--dry-run", "-n", action="store_true", help="preview, mutate nothing")
     adopt.add_argument("--yes", "-y", action="store_true", help="assume yes, never prompt")
     adopt.add_argument("--config", "-c", metavar="PATH", help="manifest path")
-    adopt.add_argument("--verbose", "-v", action="store_true", help="also show up-to-date rows")
 
     return parser
 

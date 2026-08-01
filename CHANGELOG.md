@@ -2,7 +2,7 @@
 
 All notable changes to dot are documented here.
 
-## [2.0.0] - 2026-07-12
+## [2.0.0] - unreleased
 
 Bombproof rewrite. Breaking release — no compatibility shims. The sole
 consumer of 1.x was the author; 2.0.0 is the first release meant for anyone
