@@ -1,0 +1,43 @@
+name: CI
+on:
+  push: { branches: [main, dot-2.0] }
+  pull_request:
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.10", "3.11", "3.12", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ matrix.python }}" }
+      - run: pip install -e .[yaml] pytest
+      - run: pytest -q
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -e . mypy ruff
+      - run: mypy
+      - run: ruff check .
+      - run: ruff format --check .
+  windows-rejects-gracefully:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - shell: bash
+        run: |
+          pip install -e .
+          # dot intentionally exits 2 on Windows; capture output+code without
+          # letting bash's -e/-o pipefail (GitHub's default) trip on that exit,
+          # then assert both the code and the message.
+          out="$(dot status 2>&1)" && code=0 || code=$?
+          [ "$code" -eq 2 ]
+          printf '%s\n' "$out" | grep -qi "does not support Windows"

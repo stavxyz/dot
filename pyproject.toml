@@ -1,0 +1,51 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "dot"
+description = "A zero-dependency dotfiles symlink manager. Links, done well."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Sam Stavinoha", email = "hi@stav.xyz" }]
+keywords = ["dotfiles", "symlink", "configuration", "cli"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Environment :: Console",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: POSIX",
+  "Programming Language :: Python :: 3",
+  "Topic :: System :: Installation/Setup",
+  "Topic :: Utilities",
+]
+dynamic = ["version"]
+
+[project.optional-dependencies]
+yaml = ["PyYAML>=5.1"]
+
+[project.scripts]
+dot = "dot:main"
+dotl = "dot:main"
+
+[project.urls]
+Homepage = "https://github.com/stavxyz/dot"
+Repository = "https://github.com/stavxyz/dot"
+Issues = "https://github.com/stavxyz/dot/issues"
+Changelog = "https://github.com/stavxyz/dot/blob/main/CHANGELOG.md"
+
+[tool.hatch.version]
+path = "dot.py"
+pattern = "^__version__ = \"(?P<version>[^\"]+)\"$"
+
+[tool.hatch.build.targets.wheel]
+only-include = ["dot.py"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.mypy]
+strict = true
+python_version = "3.10"
+files = ["dot.py"]
