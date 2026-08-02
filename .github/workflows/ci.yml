@@ -1,6 +1,6 @@
 name: CI
 on:
-  push: { branches: [main, dot-2.0] }
+  push: { branches: [main] }
   pull_request:
 jobs:
   test:
