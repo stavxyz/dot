@@ -35,8 +35,9 @@ jobs:
       - shell: bash
         run: |
           pip install -e .
-          set +e
-          dot status; code=$?
-          set -e
+          # dot intentionally exits 2 on Windows; capture output+code without
+          # letting bash's -e/-o pipefail (GitHub's default) trip on that exit,
+          # then assert both the code and the message.
+          out="$(dot status 2>&1)" && code=0 || code=$?
           [ "$code" -eq 2 ]
-          dot status 2>&1 | grep -qi "does not support Windows"
+          printf '%s\n' "$out" | grep -qi "does not support Windows"
